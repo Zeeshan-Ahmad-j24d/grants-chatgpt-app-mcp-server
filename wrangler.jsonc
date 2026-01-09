@@ -1,0 +1,45 @@
+{
+	"name": "gpt-app-grants-mcp-server",
+	"account_id": "ad0e82073fe55145813d96a272b9631f",
+	"main": "src/index.ts",
+	"routes": [
+		{
+			"pattern": "grants.ahivibes.com",
+			"custom_domain": true
+		}
+	],
+	"compatibility_date": "2025-03-10",
+	"compatibility_flags": [
+		"nodejs_compat"
+	],
+	"migrations": [
+		{
+			"new_sqlite_classes": [
+				"GrantsMCP"
+			],
+			"tag": "v1"
+		}
+	],
+	"vars": {
+		"POSTHOG_API_KEY": "phc_Y0T5UewN5FjIyH0gls3nUltjnztNpRCTvV2NCWWn5ub",
+		"POSTHOG_HOST": "https://eu.i.posthog.com"
+	},
+	"durable_objects": {
+		"bindings": [
+			{
+				"class_name": "GrantsMCP",
+				"name": "MCP_OBJECT"
+			}
+		]
+	},
+	"rules": [
+		{
+			"type": "CompiledWasm",
+			"globs": ["**/*.wasm"],
+			"fallthrough": true
+		}
+	],
+	"observability": {
+		"enabled": true
+	}
+}
