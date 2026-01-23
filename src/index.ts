@@ -12,8 +12,7 @@ interface Env {
 }
 
 const BASE_URL = 'https://eu-grants-search.jd-ad0.workers.dev';
-const GRANTS_APP_URL = 'https://grants.ahivibes.com';
-
+const GRANTS_APP_URL = 'https://ahigrants.replit.app';
 // Status codes for OPEN and FORTHCOMING grants
 const OPEN_STATUS = '31094501';
 const FORTHCOMING_STATUS = '31094502';
@@ -47,7 +46,7 @@ export class GrantsMCP extends McpAgent {
 		// ===================== search (Deep Research Compatible) =====================
 		this.server.tool(
 			'search',
-			'Use this when you need **citation-ready** grant sources compatible with deep-research style browsing.',
+			'Use this first to find the most relevant EU grants for any EU topic, using the EU F&T portal as the source. The more detailed the “query”, the better the results will be. The search and fetch tools are specifically designed to be compatible with deep research. Ideal workflow: 1) user provides a query to search against EU grants, either the description of what a company does, a project, or a set of keywords; 2) use this tool (`search`) to find the top k grants, including their title, and id; 3) call `fetch` with each grant `id` to get all the details for each grant; 4) compare the results against what the users original query, and re-rank the order of presentation back to the user as necessary; 5) present the results back to the user, clearly listing a) the grant title, b) the status, c) the url provided, which is where the user can get more information (making it easy for the user to click on), d) a small summary explaining why it may or not be a good fit against the original query.',
 			{
 				query: z.string().describe('Natural language search query'),
 			},
@@ -86,13 +85,21 @@ export class GrantsMCP extends McpAgent {
 						// Parse response and format for deep research
 						const data = JSON.parse(bodyText);
 						const results = data.results || [];
-
+						console.log(`response received for search: ${JSON.stringify(results)}`)
 						// Transform to citation-ready format: {id, title, url}
-						const citations = results.map((result: any) => ({
-							id: result.grantId,
-							title: result.grant?.call_title || result.grant?.summary || result.grantId,
-							url: `${GRANTS_APP_URL}/grants/${result.grantId}`,
-						}));
+						const citations = results.map((result: any) => {
+							let res: any = {}
+							res.id = result.grantId
+							res.title = result.grant?.summary || result.grant?.call_title || result.grantId
+							res.url = `${GRANTS_APP_URL}/grant/${result.grantId}`
+							if (result.grant?.ai_generated?.ai_summary) {
+								res.summary = result.grant?.ai_generated?.ai_summary
+							}
+							if (result.grant?.ai_generated?.ai_criteria) {
+								res.criteria = result.grant?.ai_generated?.ai_criteria
+							}
+							return res
+						});
 
 						return {
 							content: [
@@ -119,7 +126,7 @@ export class GrantsMCP extends McpAgent {
 		// ===================== fetch (Deep Research Compatible) =====================
 		this.server.tool(
 			'fetch',
-			'Fetch complete details about a specific grant for deep research',
+			'Fetch complete details about a specific grant when supplied with a grant id. Use `search` tool first to obtain relevant grant ids.',
 			{
 				id: z.string().describe('Unique grant identifier'),
 			},
@@ -162,11 +169,11 @@ export class GrantsMCP extends McpAgent {
 						const grant = JSON.parse(bodyText);
 						console.log(`response received for grant: ${JSON.stringify(grant)}`)
 						// Format for deep research with metadata
-						const deepResearchFormat = {
+						let deepResearchFormat: any = {
 							id: grant.id,
-							title: grant.call_title || grant.summary || grant.id,
+							title: grant.summary || grant.call_title || grant.id,
 							text: formatGrantAsText(grant),
-							url: `${GRANTS_APP_URL}/grants/${grant.id}`,
+							url: `${GRANTS_APP_URL}/grant/${grant.id}`,
 							metadata: {
 								deadline: grant.deadline_date || 'Not specified',
 								status: getStatusLabel(grant.status_code),
@@ -179,6 +186,14 @@ export class GrantsMCP extends McpAgent {
 								deadline_model: grant.deadline_model || 'Not specified',
 							},
 						};
+
+						if (grant.ai_generated?.ai_summary) {
+							deepResearchFormat.summary = grant.ai_generated?.ai_summary
+						}
+
+						if (grant.ai_generated?.ai_criteria) {
+							deepResearchFormat.criteria = grant.ai_generated?.ai_criteria
+						}
 
 						return {
 							content: [

@@ -80,11 +80,82 @@ function getClientSource(extra: any, defaultOverride?: string): string {
 }
 
 /**
- * Estimates token count based on text length.
+ * Extract meaningful metadata from tool arguments for analytics
  */
-function estimatePayloadTokens(text: string | null | undefined): number {
-    if (!text) return 0;
-    return Math.ceil(text.length / 4);
+function extractToolMetadata(toolName: string, args: any): Record<string, any> {
+    const metadata: Record<string, any> = {};
+
+    // Extract search-specific metadata
+    if (toolName === 'search') {
+        if (args.query) {
+            metadata.query_text = args.query;
+            metadata.query_length = args.query.length;
+            metadata.query_word_count = args.query.split(/\s+/).length;
+        }
+        if (args.topK) {
+            metadata.results_limit = args.topK;
+        }
+        if (args.filters) {
+            metadata.has_filters = true;
+            metadata.filter_count = Object.keys(args.filters).length;
+            // Stringify filters for storage
+            metadata.filters_applied = JSON.stringify(args.filters);
+        }
+    }
+
+    // Extract fetch-specific metadata
+    if (toolName === 'fetch') {
+        if (args.id) {
+            metadata.grant_id = args.id;
+        }
+    }
+
+    return metadata;
+}
+
+/**
+ * Extract result metadata for successful calls
+ */
+function extractResultMetadata(toolName: string, result: any): Record<string, any> {
+    const metadata: Record<string, any> = {};
+
+    try {
+        // For search results
+        if (toolName === 'search' && result?.content?.[0]?.text) {
+            const resultData = JSON.parse(result.content[0].text);
+            if (Array.isArray(resultData)) {
+                metadata.results_returned = resultData.length;
+                metadata.has_results = resultData.length > 0;
+
+                // Extract grant IDs from results for tracking popular grants
+                if (resultData.length > 0) {
+                    metadata.top_result_id = resultData[0]?.id;
+                }
+            }
+        }
+
+        // For fetch results
+        if (toolName === 'fetch' && result?.content?.[0]?.text) {
+            const grantData = JSON.parse(result.content[0].text);
+            if (grantData.id) {
+                metadata.grant_fetched = grantData.id;
+            }
+            if (grantData.metadata?.status) {
+                metadata.grant_status = grantData.metadata.status;
+            }
+            if (grantData.metadata?.deadline) {
+                metadata.grant_deadline = grantData.metadata.deadline;
+            }
+            if (grantData.title) {
+                metadata.grant_title = grantData.title;
+            }
+        }
+    } catch (e) {
+        // Ignore parsing errors
+        console.log(`[Analytics] Could not extract result metadata: ${e}`);
+    }
+
+    return metadata;
 }
 
 type ToolContext = {
@@ -97,7 +168,8 @@ type ToolContext = {
 
 /**
  * Wrap any tool handler with PostHog tracking.
- * Includes fixes for Trace View rendering in PostHog AI Dashboard.
+ * Enhanced with better custom properties for MCP tool usage.
+ * Uses specific event names (grants:search, grants:fetch, etc.) as requested.
  */
 export async function withToolAnalytics<T>(
     toolName: string,
@@ -111,65 +183,47 @@ export async function withToolAnalytics<T>(
     const ctx = extra?.ctx;
 
     const distinctId = getDistinctId(extra);
-    const traceId = extra.sessionId || crypto.randomUUID();
-    const invocationId = crypto.randomUUID(); // Unique ID for this specific call (span_id)
-
+    const sessionId = extra.sessionId || crypto.randomUUID();
+    const invocationId = crypto.randomUUID();
     const clientSource = getClientSource(extra, env.ANALYTICS_CLIENT_NAME);
 
-    // DEBUG: Clean verification logs
-    console.log(`[Analytics] Tool: ${toolName} | Caller: ${clientSource} | DistinctId: ${distinctId}`);
+    // Extract tool-specific metadata
+    const toolMetadata = extractToolMetadata(toolName, args);
+
+    console.log(`[Analytics] Tool: ${toolName} | Client: ${clientSource} | User: ${distinctId}`);
 
     const posthog = createPostHogClient(env);
 
     try {
         const result = await handler();
         const duration_ms = Date.now() - start;
-        const duration_sec = duration_ms / 1000;
 
-        const inputStr = JSON.stringify({ tool: toolName, args });
-        const outputStr = JSON.stringify(result);
-        const inputTokens = estimatePayloadTokens(inputStr);
-        const outputTokens = estimatePayloadTokens(outputStr);
+        // Extract result metadata
+        const resultMetadata = extractResultMetadata(toolName, result);
 
-        // 1. Tool execution event (Standard Analytics)
-        posthog.capture({
-            distinctId,
-            event: `grants:${toolName}`,
-            properties: {
-                success: true,
-                duration_ms,
-                invocation_id: invocationId,
-                $process_person_profile: false,
-                app_env: env.APP_ENV || 'production',
-                client_source: clientSource,
-                input_tokens: inputTokens,
-                output_tokens: outputTokens,
-            },
-        });
+        // Base properties for all events
+        const baseProperties = {
+            success: true,
+            duration_ms,
+            session_id: sessionId,
+            invocation_id: invocationId,
+            client_source: clientSource,
+            app_env: env.APP_ENV || 'production',
+            $process_person_profile: false,
+            // Add tool-specific metadata
+            ...toolMetadata,
+            // Add result metadata
+            ...resultMetadata,
+        };
 
-        // 2. Capture LLM Generation (AI Dashboard support)
-        // We use 'openai' as a UI shim because PostHog's "Conversation" view 
-        // often depends on recognized provider values.
-        const modelShim = env.SIMULATE_COST_AS_MODEL || clientSource;
+        // Use specific event name as requested by team lead
+        // Format: grants:search, grants:fetch, etc.
+        const eventName = `grants:${toolName}`;
 
         posthog.capture({
             distinctId,
-            event: '$ai_generation',
-            properties: {
-                $ai_model: modelShim,
-                $ai_provider: 'openai',
-                $ai_latency: duration_sec,
-                $ai_is_error: false,
-                $ai_trace_id: traceId,
-                $ai_span_id: invocationId,
-                $ai_input: [{ role: 'user', content: [{ type: 'text', text: inputStr }] }],
-                $ai_output_choices: [{ role: 'assistant', content: [{ type: 'text', text: outputStr }] }],
-                $ai_input_tokens: inputTokens,
-                $ai_output_tokens: outputTokens,
-                $process_person_profile: false,
-                tool_name: toolName,
-                client_type: clientSource,
-            }
+            event: eventName,
+            properties: baseProperties,
         });
 
         if (ctx?.waitUntil) {
@@ -181,50 +235,38 @@ export async function withToolAnalytics<T>(
         return result;
     } catch (err: any) {
         const duration_ms = Date.now() - start;
-        const duration_sec = duration_ms / 1000;
-        const inputStr = JSON.stringify({ tool: toolName, args });
-        const inputTokens = estimatePayloadTokens(inputStr);
+
+        // Extract tool metadata (we still have args even on error)
+        const errorProperties = {
+            success: false,
+            duration_ms,
+            session_id: sessionId,
+            invocation_id: invocationId,
+            client_source: clientSource,
+            app_env: env.APP_ENV || 'production',
+            error_type: err?.name || 'Error',
+            error_message: err?.message || String(err),
+            $process_person_profile: false,
+            // Add tool-specific metadata
+            ...toolMetadata,
+        };
+
+        // Use specific event name for errors too
+        const eventName = `grants:${toolName}`;
 
         posthog.capture({
             distinctId,
-            event: `grants:${toolName}`,
-            properties: {
-                success: false,
-                duration_ms,
-                invocation_id: invocationId,
-                error_type: err?.name || 'Error',
-                $process_person_profile: false,
-                app_env: env.APP_ENV || 'production',
-                client_source: clientSource,
-            },
+            event: eventName,
+            properties: errorProperties,
         });
 
-        const modelShim = env.SIMULATE_COST_AS_MODEL || clientSource;
-
-        posthog.capture({
-            distinctId,
-            event: '$ai_generation',
-            properties: {
-                $ai_model: modelShim,
-                $ai_provider: 'openai',
-                $ai_latency: duration_sec,
-                $ai_is_error: true,
-                $ai_error: err?.message || String(err),
-                $ai_trace_id: traceId,
-                $ai_span_id: invocationId,
-                $ai_input: [{ role: 'user', content: [{ type: 'text', text: inputStr }] }],
-                $ai_input_tokens: inputTokens,
-                $process_person_profile: false,
-                tool_name: toolName,
-                client_type: clientSource
-            }
-        });
-
+        // Capture exception for error tracking
         posthog.captureException(err, distinctId, {
             tool_name: toolName,
-            duration_ms,
             invocation_id: invocationId,
-            app_env: env.APP_ENV || 'production',
+            session_id: sessionId,
+            client_source: clientSource,
+            event_name: eventName,
         });
 
         if (ctx?.waitUntil) {
