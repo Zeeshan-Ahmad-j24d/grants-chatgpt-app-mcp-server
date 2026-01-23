@@ -50,6 +50,11 @@ export class GrantsMCP extends McpAgent {
 			{
 				query: z.string().describe('Natural language search query'),
 			},
+			{
+				readOnlyHint: true,
+				openWorldHint: true,
+				destructiveHint: false,
+			},
 			async ({ query }, extra) => {
 				const context = { ...extra, env: (this as any).env, ctx: (this as any).ctx };
 				return withToolAnalytics('search', { query }, context, async () => {
@@ -129,6 +134,11 @@ export class GrantsMCP extends McpAgent {
 			'Fetch complete details about a specific grant when supplied with a grant id. Use `search` tool first to obtain relevant grant ids.',
 			{
 				id: z.string().describe('Unique grant identifier'),
+			},
+			{
+				readOnlyHint: true,
+				openWorldHint: true,
+				destructiveHint: false,
 			},
 			async ({ id }, extra) => {
 				const context = { ...extra, env: (this as any).env, ctx: (this as any).ctx };
@@ -396,6 +406,14 @@ export default {
 			return new Response(JSON.stringify({ status: 'ok' }), {
 				status: 200,
 				headers: { 'Content-Type': 'application/json' },
+			});
+		}
+
+		// Domain verification for OpenAI
+		if (url.pathname === '/.well-known/openai-apps-challenge') {
+			return new Response('KjUdJFjt6HF0mRKa6n87QyocLRjnZmpPYRslx_eBFjg', {
+				status: 200,
+				headers: { 'Content-Type': 'text/plain' },
 			});
 		}
 
